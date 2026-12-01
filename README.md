@@ -105,4 +105,19 @@ OpenAlex, Crossref, Zenodo, Harvard Dataverse, World Bank Indicators, NASA POWER
 
 Phase 4 requires `beautifulsoup4`, `python-docx` and `pypdf`. Configure `OPENAI_API_KEY` and optionally `URIA_MODEL` in the private `.env` file. For optional Gmail SMTP filing, configure `URIA_EMAIL_SENDER`, `URIA_EMAIL_APP_PASSWORD` and optionally `URIA_EMAIL_RECIPIENT`. Never commit credentials. The SMTP option uses a Gmail App Password, not your normal account password.
 
+## Phase 4 workflow — ChatGPT-assisted applications
+
+1. Save or update the master academic profile, master CV and publication record in the **Master academic profile** tab.
+2. Paste an official opportunity URL in **New opportunity**. URIA retrieves the page text where access is permitted. If the page blocks retrieval, paste the call text manually.
+3. URIA prepares an evidence-led analysis prompt containing the call extract and saved applicant evidence. Copy it into the user's regular ChatGPT conversation; ChatGPT can independently verify the official source.
+4. Paste the completed analysis back into URIA and save it to the application record.
+5. Select a document type (for example, an ATS-compliant academic CV, motivation letter, cover letter, research statement, proposal, abstract, budget or compliance report). URIA prepares a tailored prompt using the saved profile and opportunity analysis.
+6. Copy the prompt into ChatGPT, then paste the completed document back into URIA.
+7. Archive the returned document as DOCX. For an ATS CV, URIA displays basic heuristic checks for contact details, education, experience, skills, readable text structure and obvious table/column markers.
+8. Review every document and verify all claims, dates, references, eligibility conditions and call requirements before submission.
+
+**Phase 4 does not require an OpenAI API key or API credits for this prompt-copy/paste workflow.** The OpenAI API configuration above applies to Phase 3.2. Optional Gmail filing in Phase 4 requires separately configured Gmail SMTP credentials.
+
+The ATS checks are simple readability heuristics, not a guarantee of compatibility with any particular applicant-tracking system. URIA does not autonomously submit applications, sign declarations or pay fees. The applicant remains responsible for final review, approvals and submission.
+
 **Local archive:** opportunity records, profile text and generated DOCX files are stored under `data/academic_applications/`. Back up this folder; it is excluded from Git.
