@@ -168,6 +168,78 @@ Cite only information present in the page text; label anything not available as 
     )
     return (response.output_text or "").strip()
 
+
+def _build_analysis_prompt(title, url, page_text, profile, master_cv, notes):
+    return f"""Act as a meticulous academic opportunity analyst for Dr. Fred Nyamitago Monari, Lecturer and Research Fellow at Kisii University, Kenya.
+
+TASK
+Analyse the opportunity below using the official source. If you have web access, open the official URL and verify current details directly. Treat the supplied page extract as source material, not as proof that it is complete or current. Cite official source URLs in your answer.
+
+OFFICIAL URL: {url}
+PAGE TITLE: {title}
+
+APPLICANT PROFILE:
+{profile}
+
+MASTER CV AND PUBLICATION RECORD (use as evidence; do not invent or embellish):
+{master_cv[:42000]}
+
+APPLICANT'S ADDITIONAL INSTRUCTIONS:
+{notes or "None supplied."}
+
+EXTRACTED OPPORTUNITY PAGE TEXT:
+{page_text[:24000]}
+
+REQUIRED OUTPUT
+1. Opportunity title, organiser, type and official URL.
+2. Eligibility criteria, with a criterion-by-criterion assessment against the applicant. Distinguish eligible, likely eligible, not eligible and unknown; explain evidence.
+3. Deadline, time and timezone. Never guess.
+4. Funding, benefits, travel support, fees and duration.
+5. Required documents and exact word/page/format limits.
+6. Selection criteria, themes and keywords.
+7. Application process, portal and required declarations.
+8. Missing information, risks and questions to confirm with the organiser.
+9. Tailored positioning strategy based only on the supplied profile and CV.
+10. A practical checklist and recommended next actions.
+
+Be explicit about uncertainty. Label missing details "Not stated—verify with organiser". Do not fabricate facts, eligibility, publications, DOI details, awards, funding or deadlines. Do not submit anything.
+"""
+
+def _build_document_prompt(doc_type, opportunity, profile, master_cv, extra_notes):
+    return f"""Prepare a complete, tailored application document for Dr. Fred Nyamitago Monari.
+
+DOCUMENT TYPE: {doc_type}
+
+OPPORTUNITY ANALYSIS (treat as the current working analysis; verify important requirements against the official call):
+{opportunity[:24000]}
+
+MASTER ACADEMIC PROFILE:
+{profile}
+
+MASTER CV AND PUBLICATION RECORD (authoritative applicant evidence):
+{master_cv[:42000]}
+
+ADDITIONAL INSTRUCTIONS:
+{extra_notes or "None supplied."}
+
+STRICT RULES
+- Follow the call's actual eligibility, themes, selection criteria, word/page limits and format.
+- Never invent degrees, dates, roles, publications, DOI links, grants, awards, collaborators, results, budgets, approvals or achievements.
+- Mark missing facts as [APPLICANT TO CONFIRM: ...].
+- Distinguish completed qualifications from ongoing studies.
+- For an academic CV, use ATS-friendly plain text, conventional headings, reverse chronology where dates are known, and simple bullets. No tables, columns, graphics, icons or text boxes.
+- For proposals and abstracts, do not fabricate findings; distinguish planned work, preliminary evidence and expected outcomes.
+- For budgets, use only eligible categories and stated limits; mark unprovided prices as estimates requiring confirmation.
+- For compliance reports, include requirement, evidence, status (Pass / Needs confirmation / Gap), and action.
+- Return only the complete document, with no prefatory explanation.
+"""
+
+def _update_opportunity_analysis(oid, analysis):
+    con = _db()
+    con.execute("UPDATE opportunities SET analysis=? WHERE id=?", (analysis, oid))
+    con.commit()
+    con.close()
+
 def _save_opportunity(url, title, category, deadline, requirements, analysis):
     con = _db()
     cur = con.execute("""INSERT INTO opportunities
@@ -288,7 +360,7 @@ def _send_email(recipient, subject, body, paths):
 def render_academic_applications():
     st.divider()
     st.header("🎓 Phase 4 · Academic Opportunities & Application Intelligence")
-    st.caption("Paste an official opportunity link, analyse its requirements, prepare tailored documents, run compliance checks and archive the application.")
+    st.caption("A ChatGPT-assisted workflow: URIA prepares evidence-based prompts and archives your reviewed analysis and documents. No OpenAI API key or API credits are required for Phase 4.")
     intake, profile_tab, archive_tab = st.tabs([
         "🔗 New opportunity", "👤 Master academic profile", "🗂️ Application archive"
     ])
@@ -323,122 +395,126 @@ def render_academic_applications():
         with st.form("p4_opportunity_form"):
             url = st.text_input("Official conference / grant / fellowship URL", placeholder="https://...")
             category = st.selectbox("Opportunity type", ["Conference", "Research grant", "Fellowship", "Scholarship", "Training / workshop", "Research visit", "Other"])
-            notes = st.text_area("Anything you want URIA to consider (optional)", placeholder="For example: preferred research angle, host institution, budget constraints or particular call section.")
-            analyse = st.form_submit_button("Fetch and analyse opportunity", type="primary")
-        if analyse:
+            notes = st.text_area("Anything you want ChatGPT to consider (optional)", placeholder="For example: preferred research angle, host institution, budget constraints or particular call section.")
+            prepare = st.form_submit_button("Fetch opportunity and prepare ChatGPT analysis prompt", type="primary")
+        if prepare:
             if not url.strip():
                 st.error("Paste the opportunity link first.")
             else:
                 try:
-                    with st.spinner("Reading the official opportunity page and checking its requirements…"):
+                    with st.spinner("Reading the official opportunity page…"):
                         page_title, page_text = _fetch_page(url)
-                        client = _ai_client()
-                        analysis = _analyse(client, page_title, url, page_text)
-                    oid = _save_opportunity(url.strip(), page_title, category, "", page_text[:12000], analysis)
+                    profile = _get_profile()
+                    master_cv, publication_text = _get_profile_documents()
+                    if publication_text:
+                        master_cv += "\n\nPUBLICATION LIST (as supplied by applicant):\n" + publication_text
+                    prompt = _build_analysis_prompt(page_title, url.strip(), page_text, profile, master_cv, notes)
+                    oid = _save_opportunity(url.strip(), page_title, category, "", page_text[:12000], "")
                     st.session_state["p4_current_opportunity"] = {
-                        "id": oid, "url": url.strip(), "title": page_title,
-                        "category": category, "analysis": analysis, "notes": notes
+                        "id": oid, "url": url.strip(), "title": page_title, "category": category,
+                        "analysis": "", "notes": notes, "analysis_prompt": prompt
                     }
-                    st.success(f"Opportunity analysed and saved to the archive (Application #{oid}).")
+                    st.success(f"Opportunity captured (Application #{oid}). Copy the prompt below into your normal ChatGPT conversation.")
                 except Exception as exc:
-                    st.error(f"Opportunity analysis failed: {exc}")
-                    st.info("Some portals block automated reading or require login. In that case, paste the call text or upload its PDF in the section below.")
+                    st.error(f"Could not automatically read the page: {exc}")
+                    st.info("Use the manual call section below: paste the official call text or upload its PDF, then prepare the ChatGPT prompt.")
 
         with st.expander("If the opportunity page cannot be read"):
             pasted_call = st.text_area("Paste the call text or requirements", height=180, key="p4_manual_call")
             manual_title = st.text_input("Opportunity name", key="p4_manual_title")
-            if st.button("Analyse pasted call", key="p4_manual_analyse"):
-                try:
-                    if not pasted_call.strip():
-                        st.error("Paste the call text first.")
-                    else:
-                        client = _ai_client()
-                        analysis = _analyse(client, manual_title or "Pasted opportunity call", "User-supplied call text", pasted_call[:30000])
-                        oid = _save_opportunity("", manual_title or "Pasted opportunity call", "Other", "", pasted_call[:12000], analysis)
-                        st.session_state["p4_current_opportunity"] = {
-                            "id": oid, "url": "", "title": manual_title or "Pasted opportunity call",
-                            "category": "Other", "analysis": analysis, "notes": ""
-                        }
-                        st.success(f"Call analysed and saved (Application #{oid}).")
-                except Exception as exc:
-                    st.error(f"Analysis failed: {exc}")
+            manual_url = st.text_input("Official opportunity URL (optional)", key="p4_manual_url")
+            if st.button("Prepare ChatGPT prompt from pasted call", key="p4_manual_analyse"):
+                if not pasted_call.strip():
+                    st.error("Paste the call text first.")
+                else:
+                    title = manual_title.strip() or "Pasted opportunity call"
+                    profile = _get_profile()
+                    master_cv, publication_text = _get_profile_documents()
+                    if publication_text:
+                        master_cv += "\n\nPUBLICATION LIST (as supplied by applicant):\n" + publication_text
+                    prompt = _build_analysis_prompt(title, manual_url.strip() or "User-supplied call text", pasted_call[:30000], profile, master_cv, "")
+                    oid = _save_opportunity(manual_url.strip(), title, "Other", "", pasted_call[:12000], "")
+                    st.session_state["p4_current_opportunity"] = {
+                        "id": oid, "url": manual_url.strip(), "title": title, "category": "Other",
+                        "analysis": "", "notes": "", "analysis_prompt": prompt
+                    }
+                    st.success(f"Call captured (Application #{oid}). Copy the prompt below into ChatGPT.")
 
         opportunity = st.session_state.get("p4_current_opportunity")
         if opportunity:
             st.divider()
-            st.subheader(f"2. Opportunity analysis · Application #{opportunity['id']}")
-            st.markdown(opportunity["analysis"])
-            st.download_button("Download opportunity analysis", opportunity["analysis"], file_name=f"opportunity_{opportunity['id']}_analysis.md", mime="text/markdown")
-            st.subheader("3. Prepare tailored documents")
-            profile = _get_profile()
-            master_cv, publication_text = _get_profile_documents()
-            if publication_text:
-                master_cv += "\n\nVERIFIED PUBLICATION LIST:\n" + publication_text
-            if not master_cv.strip():
-                st.warning("Upload your latest master CV in the Master academic profile tab before generating a tailored CV or proposal. The profile summary alone is not a complete publication record.")
-            with st.form("p4_generate_form"):
-                selected_docs = st.multiselect("Documents to prepare", DOC_TYPES, default=["ATS-compliant academic CV", "Cover letter", "Application compliance report"])
-                extra = st.text_area("Document-specific instructions", value=opportunity.get("notes", ""), height=90)
-                max_words = st.number_input("Abstract / statement word limit (if applicable; 0 = use call instructions)", min_value=0, max_value=20000, value=0, step=50)
-                generate = st.form_submit_button("Generate selected documents", type="primary")
-            if generate:
-                if not selected_docs:
-                    st.error("Select at least one document.")
-                elif not master_cv.strip() and any("CV" in d or "proposal" in d.lower() for d in selected_docs):
-                    st.error("Upload your master CV/publication record first. This prevents unsupported claims.")
-                else:
-                    client = _ai_client()
-                    saved_paths = []
-                    for doc_type in selected_docs:
-                        try:
-                            instruction = extra
-                            if max_words and ("abstract" in doc_type.lower() or "statement" in doc_type.lower()):
-                                instruction += f"\nStrict maximum word count: {int(max_words)} words."
-                            with st.spinner(f"Preparing {doc_type}…"):
-                                text = _generate(client, doc_type, opportunity["analysis"], profile, master_cv, instruction)
-                            if not text:
-                                st.warning(f"No text was returned for {doc_type}.")
-                                continue
-                            filename, path = _archive_document(opportunity["id"], doc_type, text)
-                            saved_paths.append(path)
-                            st.session_state.setdefault("p4_generated", {})[filename] = {
-                                "type": doc_type, "text": text, "path": str(path)
-                            }
-                            st.success(f"Prepared and archived: {filename}")
-                            st.download_button(f"Download {doc_type} (DOCX)", path.read_bytes(), file_name=filename,
-                                               mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                                               key="download_" + filename)
-                            if doc_type == "ATS-compliant academic CV":
-                                checks = _ats_check(text)
-                                st.markdown("**ATS readability checks**")
-                                for label, passed in checks.items():
-                                    st.write(("✅ " if passed else "⚠️ ") + label)
-                            if doc_type == "Application compliance report":
-                                st.info("Review every item marked needs confirmation before submission.")
-                        except Exception as exc:
-                            st.error(f"Could not generate {doc_type}: {exc}")
-                    if saved_paths:
-                        st.session_state["p4_last_paths"] = [str(p) for p in saved_paths]
-                        st.success(f"{len(saved_paths)} document(s) saved in the local application archive.")
-
-            if st.session_state.get("p4_last_paths"):
-                st.subheader("4. Email copies for filing")
-                recipient = st.text_input("Email address to receive these documents", value=os.getenv("URIA_EMAIL_RECIPIENT", ""), key="p4_recipient")
-                st.caption("Email delivery uses Gmail SMTP with an app password stored privately in your local .env file; the password is never saved in the application database.")
-                if st.button("Email me the latest generated documents", key="p4_email_docs"):
-                    try:
-                        paths = [Path(p) for p in st.session_state["p4_last_paths"] if Path(p).exists()]
-                        if not recipient.strip():
-                            st.error("Enter the email address for filing.")
-                        elif not paths:
-                            st.error("No generated files are available to attach.")
+            st.subheader(f"2. ChatGPT opportunity analysis · Application #{opportunity['id']}")
+            if not opportunity.get("analysis"):
+                st.markdown("**A. Copy this prompt into your regular ChatGPT conversation.**")
+                st.caption("The prompt includes the captured call text and your saved profile/CV/publication record. ChatGPT may also verify the official URL.")
+                st.code(opportunity.get("analysis_prompt", ""), language="text")
+                st.download_button("Download analysis prompt (.txt)", opportunity.get("analysis_prompt", ""),
+                                   file_name=f"application_{opportunity['id']}_analysis_prompt.txt", mime="text/plain")
+                analysis_response = st.text_area("B. Paste ChatGPT's completed opportunity analysis here", height=260, key=f"p4_analysis_response_{opportunity['id']}")
+                if st.button("Save analysis to this application", type="primary", key=f"p4_save_analysis_{opportunity['id']}"):
+                    if not analysis_response.strip():
+                        st.error("Paste the completed ChatGPT analysis first.")
+                    else:
+                        _update_opportunity_analysis(opportunity["id"], analysis_response.strip())
+                        opportunity["analysis"] = analysis_response.strip()
+                        st.session_state["p4_current_opportunity"] = opportunity
+                        st.success("Analysis saved to the local application archive.")
+                        st.rerun()
+            else:
+                st.markdown(opportunity["analysis"])
+                st.download_button("Download opportunity analysis", opportunity["analysis"],
+                                   file_name=f"opportunity_{opportunity['id']}_analysis.md", mime="text/markdown")
+                st.subheader("3. Prepare tailored documents with ChatGPT")
+                profile = _get_profile()
+                master_cv, publication_text = _get_profile_documents()
+                if publication_text:
+                    master_cv += "\n\nPUBLICATION LIST (as supplied by applicant):\n" + publication_text
+                if not master_cv.strip():
+                    st.warning("Upload your master CV and publication list in the Master academic profile tab before preparing tailored documents.")
+                selected_doc = st.selectbox("Document to prepare", DOC_TYPES, key=f"p4_doc_type_{opportunity['id']}")
+                extra = st.text_area("Document-specific instructions", value=opportunity.get("notes", ""), height=80, key=f"p4_doc_notes_{opportunity['id']}")
+                if st.button("Prepare ChatGPT document prompt", type="primary", key=f"p4_make_doc_prompt_{opportunity['id']}"):
+                    prompt = _build_document_prompt(selected_doc, opportunity["analysis"], profile, master_cv, extra)
+                    st.session_state[f"p4_doc_prompt_{opportunity['id']}"] = prompt
+                    st.session_state[f"p4_doc_type_selected_{opportunity['id']}"] = selected_doc
+                doc_prompt = st.session_state.get(f"p4_doc_prompt_{opportunity['id']}", "")
+                if doc_prompt:
+                    st.markdown("**Copy this prompt into ChatGPT:**")
+                    st.code(doc_prompt, language="text")
+                    st.download_button("Download document prompt (.txt)", doc_prompt,
+                                       file_name=f"application_{opportunity['id']}_document_prompt.txt", mime="text/plain")
+                    drafted = st.text_area("Paste the complete document drafted by ChatGPT", height=300, key=f"p4_document_response_{opportunity['id']}")
+                    if st.button("Archive this document in URIA", type="primary", key=f"p4_archive_doc_{opportunity['id']}"):
+                        if not drafted.strip():
+                            st.error("Paste the completed document first.")
                         else:
-                            _send_email(recipient.strip(), f"URIA application documents – {opportunity['title']}",
-                                        f"Attached are the generated documents for Application #{opportunity['id']}.\n\nOpportunity: {opportunity['title']}\nSource: {opportunity['url']}\n\nPlease retain these copies and review all placeholders before submission.", paths)
-                            st.success(f"Sent {len(paths)} document(s) to {recipient}.")
-                    except Exception as exc:
-                        st.error(f"Email delivery failed: {exc}")
-                        st.info("For Gmail, enable 2-Step Verification and create an App Password. Add URIA_EMAIL_SENDER, URIA_EMAIL_APP_PASSWORD and URIA_EMAIL_RECIPIENT to your private .env file.")
+                            doc_type = st.session_state.get(f"p4_doc_type_selected_{opportunity['id']}", selected_doc)
+                            filename, path = _archive_document(opportunity["id"], doc_type, drafted.strip())
+                            st.success(f"Document archived: {filename}")
+                            st.download_button("Download archived document (DOCX)", path.read_bytes(),
+                                               file_name=filename,
+                                               mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                                               key=f"p4_download_new_{filename}")
+                            if doc_type == "ATS-compliant academic CV":
+                                st.markdown("**Basic ATS readability checks (heuristic only)**")
+                                for label, passed in _ats_check(drafted.strip()).items():
+                                    st.write(("✅ " if passed else "⚠️ ") + label)
+                if st.session_state.get("p4_last_paths"):
+                    st.subheader("Email copies for filing")
+                    recipient = st.text_input("Email address to receive these documents", value=os.getenv("URIA_EMAIL_RECIPIENT", ""), key="p4_recipient")
+                    if st.button("Email me the latest generated documents", key="p4_email_docs"):
+                        try:
+                            paths = [Path(p) for p in st.session_state["p4_last_paths"] if Path(p).exists()]
+                            if not recipient.strip():
+                                st.error("Enter the email address for filing.")
+                            elif not paths:
+                                st.error("No generated files are available to attach.")
+                            else:
+                                _send_email(recipient.strip(), f"URIA application documents – {opportunity['title']}",
+                                            f"Attached are the generated documents for Application #{opportunity['id']}.", paths)
+                                st.success(f"Sent {len(paths)} document(s) to {recipient}.")
+                        except Exception as exc:
+                            st.error(f"Email delivery failed: {exc}")
 
     with archive_tab:
         st.subheader("Saved applications and documents")
